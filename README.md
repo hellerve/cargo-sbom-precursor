@@ -7,11 +7,11 @@ $ CARGO_BUILD_SBOM=true cargo +nightly build -Z sbom
 ```
 
 ```rust
-use cargo_sbom_precursor::Precursor;
+use cargo_sbom_precursor::{Sbom, SbomExt};
 
-let precursor = Precursor::from_path("target/debug/app.cargo-sbom.json")?;
+let precursor = Sbom::from_path("target/debug/app.cargo-sbom.json")?;
 for dep in &precursor.root_crate().dependencies {
-    println!("{} ({:?})", precursor.crates[dep.index].id, dep.kind);
+    println!("{} ({:?})", precursor.crates[dep.index.0].id, dep.kind);
 }
 ```
 

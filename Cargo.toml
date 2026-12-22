@@ -2,7 +2,7 @@
 name = "cargo-sbom-precursor"
 version = "0.0.1"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.99"
 description = "Types for reading the SBOM precursor files Cargo writes with -Z sbom"
 license = "MIT OR Apache-2.0"
 authors = ["Veit Heller <veit@veitheller.de>"]
@@ -12,5 +12,7 @@ keywords = ["cargo", "sbom", "supply-chain"]
 categories = ["development-tools::cargo-plugins", "parser-implementations"]
 
 [dependencies]
+# the SBOM types from rust-lang/cargo#17683 are not in a crates.io release yet
+cargo-util-schemas = { git = "https://github.com/rust-lang/cargo", rev = "4cd86403f25a8686f46a7f44f66c204767ee5c34" }
 serde = { version = "1.0.193", features = ["derive"] }
 serde_json = "1.0.108"

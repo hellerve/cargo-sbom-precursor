@@ -1,10 +1,12 @@
 //! Types for the SBOM precursor files Cargo writes with `-Z sbom`.
 //!
 //! ```no_run
-//! let precursor = cargo_sbom_precursor::Precursor::from_path("target/debug/app.cargo-sbom.json")?;
+//! use cargo_sbom_precursor::{Sbom, SbomExt};
+//!
+//! let precursor = Sbom::from_path("target/debug/app.cargo-sbom.json")?;
 //! println!("{} was built for {}", precursor.root_crate().id, precursor.target);
 //! for dep in &precursor.root_crate().dependencies {
-//!     println!("  {} ({:?})", precursor.crates[dep.index].id, dep.kind);
+//!     println!("  {} ({:?})", precursor.crates[dep.index.0].id, dep.kind);
 //! }
 //! # Ok::<(), cargo_sbom_precursor::Error>(())
 //! ```
@@ -13,115 +15,58 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+pub use cargo_util_schemas::core::{CrateType, PackageIdSpec};
+pub use cargo_util_schemas::sbom::{
+    Sbom, SbomCrate, SbomDependency, SbomDependencyType, SbomFormatVersion, SbomIndex, SbomRustc,
+    SbomTargetKind,
+};
 
 /// The precursor format version for this crate
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: SbomFormatVersion = SbomFormatVersion(1);
 
 /// Suffix Cargo appends to an artifact's path to name its precursor file.
 pub const FILE_SUFFIX: &str = ".cargo-sbom.json";
 
-/// The contents of a precursor file
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct Precursor {
-    /// Format version, currently always [`FORMAT_VERSION`].
-    pub version: u32,
-    /// Index into [`crates`](Self::crates) of the crate that produced the artifact.
-    pub root: usize,
-    /// Every crate compiled for the artifact.
-    pub crates: Vec<Crate>,
-    /// The compiler used for the build.
-    pub rustc: Rustc,
-    /// Target triple the artifact was built for.
-    pub target: String,
-}
-
-/// A compiled crate.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct Crate {
-    /// Fully qualified package ID spec, e.g.
-    /// `registry+https://github.com/rust-lang/crates.io-index#serde@1.0.228`.
-    pub id: String,
-    /// Target kinds, e.g. `bin`, `lib`, `rlib`, `proc-macro` or `custom-build`.
-    pub kind: Vec<String>,
-    /// Features enabled for this compilation.
-    pub features: Vec<String>,
-    /// Direct dependencies of this crate.
-    pub dependencies: Vec<Dependency>,
-}
-
-/// An edge in the dependency graph.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct Dependency {
-    /// Index into [`Precursor::crates`].
-    pub index: usize,
-    pub kind: DependencyKind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum DependencyKind {
-    /// Linked into the artifact produced by the depending crate.
-    Normal,
-    /// Only needed to build the depending crate, e.g. a build script or proc-macro.
-    Build,
-    /// A kind this version of the crate does not know about.
-    #[serde(other)]
-    Unknown,
-}
-
-/// The compiler used for the build.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct Rustc {
-    /// e.g. `1.86.0-nightly`
-    pub version: String,
-    /// `RUSTC_WRAPPER`, if set.
-    pub wrapper: Option<PathBuf>,
-    /// `RUSTC_WORKSPACE_WRAPPER`, if set.
-    pub workspace_wrapper: Option<PathBuf>,
-    /// `None` for compilers built without git information.
-    pub commit_hash: Option<String>,
-    /// Host target triple.
-    pub host: String,
-    /// Output of `rustc -vV`.
-    pub verbose_version: String,
-}
-
-impl Precursor {
+/// Reads an [`Sbom`] and validates the format version is [`FORMAT_VERSION`] and every
+/// crate index points inside [`Sbom::crates`].
+pub trait SbomExt: Sized {
     /// Parses a precursor and checks its format version.
-    pub fn from_slice(bytes: &[u8]) -> Result<Self, Error> {
-        let precursor: Precursor = serde_json::from_slice(bytes).map_err(Error::Json)?;
+    fn from_slice(bytes: &[u8]) -> Result<Self, Error>;
+
+    /// Reads and parses a precursor file.
+    fn from_path(path: impl AsRef<Path>) -> Result<Self, Error>;
+
+    /// The crate that produced the artifact.
+    fn root_crate(&self) -> &SbomCrate;
+}
+
+impl SbomExt for Sbom {
+    fn from_slice(bytes: &[u8]) -> Result<Self, Error> {
+        let precursor: Sbom = serde_json::from_slice(bytes).map_err(Error::Json)?;
         if precursor.version != FORMAT_VERSION {
-            return Err(Error::UnsupportedVersion(precursor.version));
+            return Err(Error::UnsupportedVersion(precursor.version.0));
         }
-        if precursor.root >= precursor.crates.len() {
-            return Err(Error::InvalidIndex(precursor.root));
+        if precursor.root.0 >= precursor.crates.len() {
+            return Err(Error::InvalidIndex(precursor.root.0));
         }
         if let Some(dep) = precursor
             .crates
             .iter()
             .flat_map(|krate| &krate.dependencies)
-            .find(|dep| dep.index >= precursor.crates.len())
+            .find(|dep| dep.index.0 >= precursor.crates.len())
         {
-            return Err(Error::InvalidIndex(dep.index));
+            return Err(Error::InvalidIndex(dep.index.0));
         }
         Ok(precursor)
     }
 
-    /// Reads and parses a precursor file.
-    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, Error> {
+    fn from_path(path: impl AsRef<Path>) -> Result<Self, Error> {
         let bytes = std::fs::read(path).map_err(Error::Io)?;
         Self::from_slice(&bytes)
     }
 
-    /// The crate that produced the artifact.
-    pub fn root_crate(&self) -> &Crate {
-        &self.crates[self.root]
+    fn root_crate(&self) -> &SbomCrate {
+        &self.crates[self.root.0]
     }
 }
 
@@ -151,7 +96,7 @@ pub enum Error {
     Json(serde_json::Error),
     /// The precursor has a format version this crate does not understand.
     UnsupportedVersion(u32),
-    /// An index into [`Precursor::crates`] is out of bounds.
+    /// An index into [`Sbom::crates`] is out of bounds.
     InvalidIndex(usize),
 }
 
@@ -162,7 +107,8 @@ impl fmt::Display for Error {
             Error::Json(_) => write!(f, "could not parse SBOM precursor"),
             Error::UnsupportedVersion(version) => write!(
                 f,
-                "unsupported SBOM precursor version {version}, expected {FORMAT_VERSION}"
+                "unsupported SBOM precursor version {version}, expected {}",
+                FORMAT_VERSION.0
             ),
             Error::InvalidIndex(index) => {
                 write!(
